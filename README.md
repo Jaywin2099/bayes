@@ -16,14 +16,20 @@ to sample next, so it keeps getting better over time instead of brute-forcing.
   (The project targets `net8.0`; a newer SDK can build it, and a newer runtime can
   run it with `DOTNET_ROLL_FORWARD=Major`.)
 
-## Run the demo
+## Run the watcher
 
 ```bash
-dotnet run -c Release
+dotnet run                 # uses optimizer.json (created on first run if missing)
+dotnet run -- my.json      # use a different config file
 ```
 
-It optimizes a known test function and prints a `SELF-CHECK: PASS` once it has
-converged to the true maximum, plus examples of 3 parameters and parallel runs.
+This launches a controller that watches your results file (read-only) and, after
+each new result is appended, computes the next point and hands it to your function.
+All parameters, ranges, goal and options come from the JSON config — nothing is
+hard-coded. You implement one function (`RunYourProcess` in `Program.cs`); see
+[Watch mode](#watch-mode-config-driven) below.
+
+The library can also be used directly (no files/watcher) — see Quick start.
 
 ## Quick start
 
@@ -119,37 +125,51 @@ then the measured value, comma- or whitespace-separated. A header/comment line
 You can append the lines yourself instead of calling `AppendResult` — any
 compatible format is read back fine.
 
-## Watch mode (controller that monitors a file)
+## Watch mode (config-driven)
 
-`FileWatchController` watches a results file and emits the next point whenever a
-new result is appended. Run it from the app:
+`FileWatchController` watches the results file **read-only**. After each appended
+result it computes the next point and calls your function with it; your function
+runs the process and writes the new result line into the file. The controller
+never writes to the file — that's entirely your function's job.
 
-```bash
-dotnet run -- watch results.txt      # or: dotnet run -- results.txt
+Everything is configured in `optimizer.json` (no names/ranges in code):
+
+```json
+{
+  "resultsFile": "results.txt",
+  "goal": "Maximize",
+  "initialSamples": 8,
+  "parameters": [
+    { "name": "angle", "min": 0, "max": 360 },
+    { "name": "distance", "min": 1, "max": 1300 }
+  ]
+}
 ```
 
-It prints an initial suggestion, then a new one after every appended result, and
-mirrors the next point's values into `results.txt.next`. Two ways to supply
-results:
-
-- **External / manual** — append result lines yourself (or from another process /
-  script); the controller reacts to each append. Don't pass an `onSuggestion`.
-- **In-process (automatic loop)** — pass an `onSuggestion` callback that runs your
-  function and appends the result; the append re-triggers the watcher, so the loop
-  drives itself. The wiring is marked in `Program.cs` (`RunWatchMode` → the
-  `Evaluate` function).
+Add a third parameter by adding another entry to `parameters`. Then implement the
+one function in `Program.cs` and run:
 
 ```csharp
-var controller = new FileWatchController(
-    fileOptimizer, "results.txt", suggestionPath: "results.txt.next",
-    onSuggestion: next =>
-    {
-        double observed = MyProcess(next.Values);            // your observation
-        fileOptimizer.AppendResult("results.txt", next, observed);
-    });
-
-await controller.RunAsync(targetObservations: null, ct);     // until Ctrl+C / target
+// Program.cs — the only thing you implement.
+static void RunYourProcess(IReadOnlyDictionary<string, double> point, string resultsFile)
+{
+    double angle = point["angle"];
+    double distance = point["distance"];
+    // ...run your process, then append "angle, distance, value" to resultsFile.
+}
 ```
+
+```bash
+dotnet run                 # watches resultsFile from optimizer.json
+```
+
+The loop: controller reads the file → computes the next point → calls
+`RunYourProcess` → your function writes a result line → the watcher sees it →
+next point. It stops on Ctrl+C (or set a target via `RunAsync(targetObservations:)`).
+
+If you'd rather not have an in-process function, omit the callback: the controller
+just prints each next point, and you (or any external process) append result lines
+to the file however you like.
 
 ## Tuning (all optional, via `BayesianOptimizerOptions`)
 
@@ -185,4 +205,8 @@ await controller.RunAsync(targetObservations: null, ct);     // until Ctrl+C / t
 - `src/LinearAlgebra.cs` — Cholesky factorization + solves.
 - `src/BayesianStudy.cs` — thread-safe ask-tell engine.
 - `src/BayesianOptimizer.cs` — `Func`-based sync/async driver.
-- `Program.cs` — demo & self-check.
+- `src/FileBackedOptimizer.cs` — resumable file-based ask-tell helper.
+- `src/FileWatchController.cs` — read-only results-file watcher.
+- `src/OptimizerConfig.cs` — JSON config (parameters, ranges, goal, options).
+- `optimizer.json` — the config you edit.
+- `Program.cs` — watcher launcher + your `RunYourProcess` function.

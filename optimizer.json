@@ -1,0 +1,11 @@
+{
+  "resultsFile": "results.txt",
+  "goal": "Maximize",
+  "initialSamples": 8,
+  "noiseVariance": 1e-06,
+  "seed": null,
+  "parameters": [
+    { "name": "angle", "min": 0, "max": 360 },
+    { "name": "distance", "min": 1, "max": 1300 }
+  ]
+}

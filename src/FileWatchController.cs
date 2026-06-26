@@ -1,20 +1,16 @@
 namespace BayesOpt;
 
 /// <summary>
-/// Watches a results file and emits the next point to evaluate whenever a new result is appended.
-/// Workflow: the controller prints an initial suggestion, you run your process and append the
-/// result line to the watched file, and the controller reacts by printing the next suggestion —
-/// looping until cancelled (or an optional target number of results is reached).
-///
-/// The watched file is only ever read; suggestions are printed (and optionally written to a
-/// separate file) so appends never trigger a feedback loop.
+/// Watches a results file (read-only) and, whenever a new result is appended, computes the next
+/// point and hands it to your callback. This controller NEVER writes to the watched file — your
+/// callback is responsible for running the process and eventually writing the new result line into
+/// the file. The new line is then picked up here, producing the next point, and so on.
 /// </summary>
 public sealed class FileWatchController
 {
     private readonly FileBackedOptimizer _optimizer;
     private readonly string _resultsPath;
-    private readonly string? _suggestionPath;
-    private readonly Action<SuggestedPoint>? _onSuggestion;
+    private readonly Action<IReadOnlyDictionary<string, double>>? _onNextPoint;
     private readonly int _debounceMs;
 
     private readonly object _gate = new();
@@ -24,28 +20,28 @@ public sealed class FileWatchController
     private TaskCompletionSource? _done;
 
     /// <param name="optimizer">Configured with your parameters/ranges and goal.</param>
-    /// <param name="resultsPath">The file you append results to.</param>
-    /// <param name="suggestionPath">Optional file to write the next point's values into (machine-readable).</param>
-    /// <param name="onSuggestion">Optional callback fired for each new suggestion.</param>
+    /// <param name="resultsPath">The file to watch. Only ever read, never written.</param>
+    /// <param name="onNextPoint">
+    /// Your function. Receives the next point (parameter values keyed by name). It should run your
+    /// process and write the resulting line into the watched file (the controller will not do that).
+    /// </param>
     /// <param name="debounceMs">Coalesce rapid file events within this window.</param>
     public FileWatchController(
         FileBackedOptimizer optimizer,
         string resultsPath,
-        string? suggestionPath = null,
-        Action<SuggestedPoint>? onSuggestion = null,
+        Action<IReadOnlyDictionary<string, double>>? onNextPoint = null,
         int debounceMs = 300)
     {
         _optimizer = optimizer ?? throw new ArgumentNullException(nameof(optimizer));
         if (string.IsNullOrWhiteSpace(resultsPath))
             throw new ArgumentException("A results file path is required.", nameof(resultsPath));
         _resultsPath = Path.GetFullPath(resultsPath);
-        _suggestionPath = suggestionPath is null ? null : Path.GetFullPath(suggestionPath);
-        _onSuggestion = onSuggestion;
+        _onNextPoint = onNextPoint;
         _debounceMs = Math.Max(0, debounceMs);
     }
 
     /// <summary>
-    /// Begin watching. Emits an initial suggestion immediately, then one after each new result.
+    /// Begin watching. Emits an initial point immediately, then a new one after each appended result.
     /// Returns when <paramref name="ct"/> is cancelled or <paramref name="targetObservations"/> is reached.
     /// </summary>
     public async Task RunAsync(int? targetObservations = null, CancellationToken ct = default)
@@ -63,8 +59,7 @@ public sealed class FileWatchController
         using var debounce = new Timer(_ => SafeEmit(), null, Timeout.Infinite, Timeout.Infinite);
         _debounce = debounce;
 
-        // Enable the watcher *before* the first suggestion: if an onSuggestion callback appends
-        // a result, that append must be observed so the loop keeps going.
+        // Enable the watcher before the first point so a result written by your callback is observed.
         using var watcher = new FileSystemWatcher(dir, name)
         {
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size
@@ -77,8 +72,7 @@ public sealed class FileWatchController
 
         using var registration = ct.Register(() => _done.TrySetResult());
 
-        // First suggestion based on whatever is already in the file (possibly nothing).
-        EmitSuggestion(initial: true);
+        EmitNextPoint(initial: true);
 
         await _done.Task.ConfigureAwait(false);
     }
@@ -88,11 +82,11 @@ public sealed class FileWatchController
 
     private void SafeEmit()
     {
-        try { EmitSuggestion(initial: false); }
+        try { EmitNextPoint(initial: false); }
         catch (Exception ex) { Console.Error.WriteLine($"[watch] {ex.Message}"); }
     }
 
-    private void EmitSuggestion(bool initial)
+    private void EmitNextPoint(bool initial)
     {
         lock (_gate)
         {
@@ -109,34 +103,33 @@ public sealed class FileWatchController
             }
 
             if (!initial && observations.Count == _lastObservationCount)
-                return; // nothing new (e.g. a comment edit or a duplicate event)
+                return; // nothing new (duplicate event or a comment edit)
 
             _lastObservationCount = observations.Count;
-
-            SuggestedPoint next = _optimizer.NextFromObservations(observations);
-            Print(next);
-            WriteSuggestionFile(next);
-            _onSuggestion?.Invoke(next);
 
             if (_target is int t && observations.Count >= t)
             {
                 Console.WriteLine($"Reached {t} result(s) — stopping.");
                 _done?.TrySetResult();
+                return;
+            }
+
+            SuggestedPoint next = _optimizer.NextFromObservations(observations);
+            Print(next);
+
+            // Hand the point to your function. The controller does not touch the file.
+            if (_onNextPoint is { } callback)
+            {
+                try { callback(next.Parameters); }
+                catch (Exception ex) { Console.Error.WriteLine($"[watch] your callback threw: {ex.Message}"); }
             }
         }
     }
 
-    private void WriteSuggestionFile(SuggestedPoint next)
-    {
-        if (_suggestionPath is null) return;
-        try { File.WriteAllText(_suggestionPath, next.ToCsv()); }
-        catch (IOException ex) { Console.Error.WriteLine($"[watch] could not write suggestion file: {ex.Message}"); }
-    }
-
     private void PrintHeader(string dir, string name)
     {
-        Console.WriteLine($"Watching {Path.Combine(dir, name)}");
-        Console.WriteLine("Append one result per line: " +
+        Console.WriteLine($"Watching {Path.Combine(dir, name)} (read-only)");
+        Console.WriteLine("Expecting result lines: " +
                           string.Join(", ", _optimizer.Parameters.Select(p => p.Name)) + ", value");
         Console.WriteLine("Press Ctrl+C to stop.");
         Console.WriteLine();
