@@ -139,12 +139,29 @@ Everything is configured in `optimizer.json` (no names/ranges in code):
   "resultsFile": "results.txt",
   "goal": "Maximize",
   "initialSamples": 8,
+  "noiseVariance": 1e-06,
   "parameters": [
     { "name": "angle", "min": 0, "max": 360 },
     { "name": "distance", "min": 1, "max": 1300 }
   ]
 }
 ```
+
+Config fields:
+
+- **`resultsFile`** — the file to watch. Relative paths resolve against the run
+  directory; absolute paths work too. On Windows use forward slashes
+  (`"C:/data/results.txt"`) or escaped backslashes (`"C:\\data\\results.txt"`) —
+  a single `\` is invalid JSON. Missing folders are created; `\r\n` lines are fine.
+- **`goal`** — `"Maximize"` or `"Minimize"`.
+- **`initialSamples`** — how many space-filling probe points to evaluate before the
+  model takes over (it needs some initial data). ~3–5 per parameter is a good
+  default; lower it to start exploiting sooner when evaluations are very expensive.
+- **`noiseVariance`** — assumed measurement noise, on a standardized scale
+  (≈ the fraction of output variance that is noise, so `(repeat σ / overall spread)²`).
+  `1e-6` means "noiseless/deterministic"; raise to ~`0.01`–`0.1` if repeated runs of
+  the same inputs give different results.
+- **`seed`** *(optional)* — set an integer for reproducible runs.
 
 Add a third parameter by adding another entry to `parameters`. Then implement the
 one function in `Program.cs` and run:
