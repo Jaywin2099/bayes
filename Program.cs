@@ -2,6 +2,18 @@ using BayesOpt;
 using System.Diagnostics;
 
 // ---------------------------------------------------------------------------
+// Watch mode: monitor a results file and print the next point after each append.
+//   dotnet run -- watch <resultsFilePath>
+//   dotnet run -- <resultsFilePath>          (the "watch" keyword is optional)
+// With no arguments, the demo & self-check below runs instead.
+// ---------------------------------------------------------------------------
+if (args.Length > 0 && !args[0].Equals("demo", StringComparison.OrdinalIgnoreCase))
+{
+    await RunWatchMode(args);
+    return;
+}
+
+// ---------------------------------------------------------------------------
 // Demo & self-check for the Bayesian optimizer.
 //
 // The objective below is a known synthetic function so we can verify the
@@ -115,6 +127,62 @@ for (int step = 1; step <= 16; step++)
 Console.WriteLine($"  results saved to: {resultsFile}");
 
 return;
+
+// ---------------------------------------------------------------------------
+// Watch-mode controller: watches a results file and prints the next point.
+// ---------------------------------------------------------------------------
+static async Task RunWatchMode(string[] args)
+{
+    string path = args[0].Equals("watch", StringComparison.OrdinalIgnoreCase)
+        ? (args.Length > 1 ? args[1] : throw new ArgumentException("Usage: watch <resultsFilePath>"))
+        : args[0];
+
+    // ====== Edit your parameters / ranges / goal here ======
+    var watchParameters = new[]
+    {
+        new Parameter("angle", 0, 360),
+        new Parameter("distance", 1, 1300),
+        // new Parameter("power", 0, 10),   // add a third anytime
+    };
+    var goal = OptimizationGoal.Maximize;
+    var watchOptions = new BayesianOptimizerOptions { InitialSamples = 8 };
+    // =======================================================
+
+    var fileOptimizer = new FileBackedOptimizer(watchParameters, goal, watchOptions);
+
+    // ========================================================================
+    // ADD YOUR FUNCTION HERE.
+    // `onSuggestion` fires with each proposed point. Take the next values,
+    // run your observation, and write the result back to the watched file.
+    // Appending re-triggers the watcher, so this drives the loop automatically.
+    // Delete the whole `onSuggestion:` argument if you'd rather append results
+    // yourself (manually, or from a separate process) — see notes below.
+    // ========================================================================
+    var controller = new FileWatchController(
+        fileOptimizer,
+        path,
+        suggestionPath: path + ".next",
+        onSuggestion: next =>
+        {
+            double observed = Evaluate(next.Values);          // <-- your function
+            fileOptimizer.AppendResult(path, next, observed); // write result to the watched file
+        });
+
+    using var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+    try { await controller.RunAsync(targetObservations: null, ct: cts.Token); }
+    catch (OperationCanceledException) { /* clean shutdown */ }
+    Console.WriteLine("Stopped.");
+}
+
+// >>> YOUR OBSERVATION FUNCTION <<<
+// Receives the next parameter values (declared order: angle, distance, ...) and
+// returns the measured dependent variable. Replace the placeholder body.
+static double Evaluate(double[] values)
+{
+    return Objective2D(values[0], values[1]); // EXAMPLE placeholder — swap for your real process
+}
 
 // ---------------------------------------------------------------------------
 // Example objective functions with known global maxima (replace with your own).

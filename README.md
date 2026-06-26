@@ -119,6 +119,38 @@ then the measured value, comma- or whitespace-separated. A header/comment line
 You can append the lines yourself instead of calling `AppendResult` — any
 compatible format is read back fine.
 
+## Watch mode (controller that monitors a file)
+
+`FileWatchController` watches a results file and emits the next point whenever a
+new result is appended. Run it from the app:
+
+```bash
+dotnet run -- watch results.txt      # or: dotnet run -- results.txt
+```
+
+It prints an initial suggestion, then a new one after every appended result, and
+mirrors the next point's values into `results.txt.next`. Two ways to supply
+results:
+
+- **External / manual** — append result lines yourself (or from another process /
+  script); the controller reacts to each append. Don't pass an `onSuggestion`.
+- **In-process (automatic loop)** — pass an `onSuggestion` callback that runs your
+  function and appends the result; the append re-triggers the watcher, so the loop
+  drives itself. The wiring is marked in `Program.cs` (`RunWatchMode` → the
+  `Evaluate` function).
+
+```csharp
+var controller = new FileWatchController(
+    fileOptimizer, "results.txt", suggestionPath: "results.txt.next",
+    onSuggestion: next =>
+    {
+        double observed = MyProcess(next.Values);            // your observation
+        fileOptimizer.AppendResult("results.txt", next, observed);
+    });
+
+await controller.RunAsync(targetObservations: null, ct);     // until Ctrl+C / target
+```
+
 ## Tuning (all optional, via `BayesianOptimizerOptions`)
 
 | Option | Default | Meaning |

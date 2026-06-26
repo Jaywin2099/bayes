@@ -47,6 +47,16 @@ public sealed class FileBackedOptimizer
             throw new ArgumentException("A results file path is required.", nameof(resultsFilePath));
 
         var observations = ReadObservations(resultsFilePath);
+        return NextFromObservations(observations);
+    }
+
+    /// <summary>
+    /// Compute the next point from observations you have already read (e.g. a file watcher that
+    /// parsed the file once). Equivalent to <see cref="GetNextPoint"/> without re-reading the file.
+    /// </summary>
+    public SuggestedPoint NextFromObservations(IReadOnlyList<(double[] Parameters, double Value)> observations)
+    {
+        ArgumentNullException.ThrowIfNull(observations);
 
         var study = new BayesianStudy(_parameters, _goal, _options);
         if (observations.Count > 0)
